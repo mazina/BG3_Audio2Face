@@ -17,7 +17,7 @@
 #pragma comment(lib,"uuid.lib")
 static Byte* seBase;static HINSTANCE module;static std::atomic_flag started=ATOMIC_FLAG_INIT;static CalibrationService* service;static InferenceService* inference;static FILE* logFile;static std::mutex logMutex;
 static void Log(std::string const&text){std::lock_guard lock(logMutex);if(logFile){fprintf(logFile,"%llu %s\n",GetTickCount64(),text.c_str());fflush(logFile);}}
-static constexpr char Audio2FaceVersion[] = "1.2.1";
+static constexpr char Audio2FaceVersion[] = "1.3.0";
 
 static void ReportStartup(const std::string& message) {
     const std::string versionedMessage = std::string("v") + Audio2FaceVersion + " " + message;
