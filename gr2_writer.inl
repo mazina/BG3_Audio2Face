@@ -17,12 +17,13 @@ Gr2::Node skeleton(Gr2& g) {
 }
 Json bones(Gr2& g,bool rigid) {
     auto sk=skeleton(g);
-    if (rigid) require(g.str(sk,"Name")=="Dummy_Root","Expected humanoid Dummy_Root rig");
+    // Armature names vary on custom Base files. Validate the actual root bone.
     Json out=Json::array();
     for(auto n:g.array(sk,"Bones")) {
         auto name=g.str(n,"Name");
         int parent=g.read<int>(n.p+g.field(n.t,"ParentIndex").offset);
         require(parent>=-1 && parent<int(out.size()),"Invalid bone hierarchy");
+        if (rigid && parent==-1) require(out.empty() && name=="Dummy_Root","Expected humanoid Dummy_Root bone");
         Json bone={{"name",name},{"parent",parent}};
         if(rigid) {
             size_t t=n.p+g.field(n.t,"Transform").offset;

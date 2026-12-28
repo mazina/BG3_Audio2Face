@@ -190,7 +190,7 @@ struct Head {
 };
 struct Item {
     Head* head;
-    Path model,marker,clip;
+    Path model,base,marker,clip;
     Json signature,refs,ready;
     string id;
     double limit=INFINITY;
@@ -203,7 +203,8 @@ struct Batch {
     std::set<Path> verified,edited;
     std::map<std::pair<string,string>,std::vector<Resource>> index;
     std::map<string,Head> heads;
-    std::map<string,std::pair<Path,string>> models;
+    std::map<string,std::pair<Path,string>> models,skeletons;
+    size_t transferId=0;
     Json rows=Json::array(),skips=Json::array();
     Json state;
     std::map<string,Item> pending;
@@ -297,7 +298,7 @@ struct Batch {
                 do { ++pos; } while (pos<text.size() && (text[pos]&0xc0)==0x80);
             }
             for (auto& name:scenes) rows.push_back({{"scene",name},{"code",code},{"speaker",speaker},
-                {"name",p.people.at(speaker).at("name")},{"text",text.substr(0,pos)},{"head",heads[speaker].source}});
+                {"name",p.people.at(speaker).at("name")},{"text",text.substr(0,pos)},{"head",heads[speaker].source},{"skeleton",heads[speaker].skeleton}});
         }
         std::sort(rows.begin(),rows.end(),[](const Json& a,const Json& b){
             for (auto key:{"scene","name","code"}) if (a.at(key)!=b.at(key)) return a.at(key)<b.at(key);
@@ -318,7 +319,7 @@ struct Batch {
         require(source.starts_with("Generated/Public/") && source.find("..")==string::npos &&
                 source.find_first_of(":\\")==string::npos && !_wcsicmp(f.extension().c_str(),L".GR2"),"Unsupported head path.");
         if (!models.contains(source)) {
-            auto token=to_string(models.size()+1);
+            auto token=to_string(++transferId);
             auto& result=models[source];
             auto file=p.root/f;
             if (fs::is_regular_file(file)) {
@@ -336,6 +337,19 @@ struct Batch {
         }
         require(!models.at(source).first.empty(),"Head model unavailable.");
         return models.at(source);
+    }
+    std::pair<Path,string> registeredSkeleton(const Head& h) {
+        if (!skeletons.contains(h.skeleton)) {
+            auto token=to_string(++transferId);
+            s.report("head","Checking registered head skeleton...",{{"source",h.source},{"skeleton",h.skeleton},{"token",token}});
+            auto reply=s.receive("model"+token);
+            auto file=s.root/("head"+token+".bin");
+            require(fs::is_regular_file(file) && inside(file,s.root),"Registered head skeleton unavailable.");
+            auto hash=sha(file);
+            require(reply.at("hash")==hash,"Registered skeleton changed during transfer.");
+            skeletons.emplace(h.skeleton,std::make_pair(file,hash));
+        }
+        return skeletons.at(h.skeleton);
     }
     Path timeline(const Json& ref) {
         string name=ref.at("scene");
@@ -391,7 +405,10 @@ struct Batch {
         auto [file,hash]=model(h.source);
         item.head=&h;
         item.model=file;
-        item.signature={line.at("stamp"),hash,h.skeleton,"native-head-auto-v3","mixer-v1"};
+        auto [base,baseHash]=registeredSkeleton(h);
+        require(hash!=baseHash,"Expected registered skeleton data. Update the lip sync exporter.");
+        item.base=base;
+        item.signature={line.at("stamp"),hash,h.skeleton,baseHash,"native-head-auto-v3","mixer-v1"};
         bool same=!rec.empty() && rec.at("signature")==item.signature;
         if (!rec.empty() && !same)
             for (auto& route:rec.at("routes")) require(routes.contains(route),"Changed shared recording requires Actor or Entire Mod scope.");
@@ -476,10 +493,10 @@ struct Batch {
             ++count;
             try {
                 if (!item.ready.is_object()) {
-                    if (!rigs.contains(item.model)) rigs.emplace(item.model,headRig(item.model));
+                    if (!rigs.contains(item.base)) rigs.emplace(item.base,headRig(item.base));
                     Capture c(s);
-                    auto meta=c.wait(p,line,h.source,item.signature.at(1));
-                    auto data=c.compose(rigs.at(item.model),meta);
+                    auto meta=c.wait(p,line,h.source,item.signature.at(1),h.skeleton,item.signature.at(3));
+                    auto data=c.compose(rigs.at(item.base),meta);
                     s.check();
                     auto bytes=makeClip("DVM_"+compact(item.id),data);
                     require(item.signature.at(0)==sha(path(line.at("wem"))),"Recording changed during capture. Scan again.");

@@ -17,7 +17,7 @@
 #pragma comment(lib,"uuid.lib")
 static Byte* seBase;static HINSTANCE module;static std::atomic_flag started=ATOMIC_FLAG_INIT;static CalibrationService* service;static InferenceService* inference;static FILE* logFile;static std::mutex logMutex;
 static void Log(std::string const&text){std::lock_guard lock(logMutex);if(logFile){fprintf(logFile,"%llu %s\n",GetTickCount64(),text.c_str());fflush(logFile);}}
-static constexpr char Audio2FaceVersion[] = "1.3.0";
+static constexpr char Audio2FaceVersion[] = "1.3.1";
 
 static void ReportStartup(const std::string& message) {
     const std::string versionedMessage = std::string("v") + Audio2FaceVersion + " " + message;
@@ -70,11 +70,11 @@ static int BlueprintOwners(void* L) {
 }
 #include "file_conflicts_binding.inl"
 static int Status(void*L){return Safe(L,[&]{PushText(L,service->status().dump());return 1;});}
-static int Prepare(void*L){return Safe(L,[&]{PushInt(L,service->prepare(String(L,1)));return 1;});}
+static int Prepare(void*L){return Safe(L,[&]{if(Top(L)!=2)throw std::runtime_error("Prepare requires mesh and registered skeleton GR2 bytes");PushInt(L,service->prepare(String(L,1),String(L,2)));return 1;});}
 static int Poll(void*L){return Safe(L,[&]{PushText(L,service->poll(Integer(L,1)).dump());return 1;});}
 static int Cancel(void*L){return Safe(L,[&]{service->cancel(Integer(L,1));return 0;});}
 static int Hash(void*L){return Safe(L,[&]{auto s=String(L,1);PushText(L,Sha256({reinterpret_cast<Byte const*>(s.data()),s.size()}));return 1;});}
-Json InferenceStatus(); void ConfigureInferenceAssets(std::filesystem::path const&);
+
 static int Provider(void*L){return Safe(L,[&]{PushText(L,InferenceStatus().dump());return 1;});}
 static int Infer(void*L){return Safe(L,[&]{PushInt(L,inference->prepare(String(L,1),Json::object()));return 1;});}
 static int InferFile(void*L){return Safe(L,[&]{PushInt(L,inference->prepare({},{{"path",std::string(String(L,1))}}));return 1;});}
@@ -137,7 +137,7 @@ static void PrepareServices(){
  blueprintModsDirectory=std::filesystem::path(appData)/"Larian Studios"/"Baldur's Gate 3"/"Mods";
  auto cachePath=std::filesystem::path(appData)/"Larian Studios"/"Baldur's Gate 3"/"Script Extender"/"Mazzle_Lib"/"ScriptExtender"/"audio2face"/"native-cache";
  CoTaskMemFree(appData);
- ConfigureInferenceAssets(assetsPath);
+ ConfigureInferenceAssets(assetsPath, Log);
  auto newInference=std::make_unique<InferenceService>(assetsPath);
  auto newService=std::make_unique<CalibrationService>(assetsPath/"canonical.a2fbin",cachePath);
  // Detached workers own process-lifetime services; never destroy a running worker.

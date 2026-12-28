@@ -22,6 +22,7 @@ Eigen::VectorXd descendants(std::string const& name)const{return descendants(ind
 Eigen::VectorXd descendants(int target)const{Eigen::VectorXd d=Eigen::VectorXd::Zero(names.size());for(size_t i=0;i<names.size();i++){int j=int(i);for(size_t limit=0;j>=0&&limit<names.size();limit++){if(j==target){d[i]=1;break;}j=parents.at(j);}}return d;}
 };
 Rig ReadGr2(std::span<uint8_t const> bytes);
+Rig ReadRegisteredHead(std::span<uint8_t const> model, std::span<uint8_t const> skeleton);
 Json RigJson(Rig const& rig);
 std::string Sha256(std::span<uint8_t const> bytes);
 struct Canonical {Json meta;Mat neutral;std::vector<FMat> motion;std::vector<int> labels;Mat tongue;std::vector<Mat> tongueDelta;explicit Canonical(std::span<uint8_t const> bytes);};

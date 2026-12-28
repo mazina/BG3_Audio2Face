@@ -33,8 +33,8 @@ struct Solver {
 };
 }
 struct InferenceEngine::Impl {
- std::filesystem::path assets;Ort::Session session;Json meta;std::map<std::string,Mat>matrices;std::vector<float> silentLatents;
- Impl(std::filesystem::path const&p):assets(p),session(CreateDirectMLSession(p/"network.onnx")),silentLatents(1024){
+ std::filesystem::path assets;DirectMLMonitor gpu;Ort::Session session;Json meta;std::map<std::string,Mat>matrices;std::vector<float> silentLatents;
+ Impl(std::filesystem::path const&p):assets(p),session(CreateDirectMLSession(p/"network.onnx",&gpu)),silentLatents(1024){
   auto b=ReadBytes(p/"inference-data.bin");if(b.size()<12||memcmp(b.data(),"MLA2FI01",8))throw std::runtime_error("Inference data header");uint32_t n;memcpy(&n,b.data()+8,4);if(n>b.size()-12)throw std::runtime_error("Inference header length");meta=Json::parse(b.begin()+12,b.begin()+12+n);if(meta.value("format",std::string())!="ml-a2f-projected-v1")throw std::runtime_error("Projected inference asset version mismatch");size_t at=12+n;
   for(auto const&entry:meta.at("arrays").items()){int r=entry.value()[0],c=entry.value()[1];if(r<1||c<1||uint64_t(r)*c>10000000||size_t(r)*c*8>b.size()-at)throw std::runtime_error("Inference matrix dimensions");Mat m(r,c);memcpy(m.data(),b.data()+at,r*c*8);at+=r*c*8;matrices[entry.key()]=std::move(m);}if(at!=b.size())throw std::runtime_error("Inference trailing bytes");
 
@@ -52,7 +52,11 @@ struct InferenceEngine::Impl {
    }
   }
   std::array<int64_t,2>as={1,16000},is={1,3};std::array<int64_t,3>es={1,30,10};std::array<int64_t,4>ls={2,2,1,256};auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);std::vector<Ort::Value>v;
-  v.push_back(Ort::Value::CreateTensor<float>(mem,audio.data(),audio.size(),as.data(),as.size()));v.push_back(Ort::Value::CreateTensor<float>(mem,identity.data(),identity.size(),is.data(),is.size()));v.push_back(Ort::Value::CreateTensor<float>(mem,emotion.data(),emotion.size(),es.data(),es.size()));v.push_back(Ort::Value::CreateTensor<float>(mem,latents.data(),latents.size(),ls.data(),ls.size()));char const*in[]={"window","identity","emotion","input_latents"};char const*out[]={"skin_latent","tongue_latent","jaw_eyes","output_latents"};auto result=session.Run(Ort::RunOptions{nullptr},in,v.data(),4,out,4);size_t expected[]={30*512,30*512,30*19,1024};for(int i=0;i<4;i++)if(result[i].GetTensorTypeAndShapeInfo().GetElementCount()!=expected[i]||result[i].GetTensorTypeAndShapeInfo().GetElementType()!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)throw std::runtime_error("Projected network output shape/type changed");std::copy_n(result[3].GetTensorData<float>(),1024,latents.begin());return result;
+  v.push_back(Ort::Value::CreateTensor<float>(mem,audio.data(),audio.size(),as.data(),as.size()));v.push_back(Ort::Value::CreateTensor<float>(mem,identity.data(),identity.size(),is.data(),is.size()));v.push_back(Ort::Value::CreateTensor<float>(mem,emotion.data(),emotion.size(),es.data(),es.size()));v.push_back(Ort::Value::CreateTensor<float>(mem,latents.data(),latents.size(),ls.data(),ls.size()));char const*in[]={"window","identity","emotion","input_latents"};char const*out[]={"skin_latent","tongue_latent","jaw_eyes","output_latents"};auto result=[&] {
+   try { return session.Run(Ort::RunOptions{nullptr},in,v.data(),4,out,4); }
+   catch (std::exception const& e) { RaiseDirectMLFailure(*gpu,false,e.what()); }
+  }();
+  size_t expected[]={30*512,30*512,30*19,1024};for(int i=0;i<4;i++)if(result[i].GetTensorTypeAndShapeInfo().GetElementCount()!=expected[i]||result[i].GetTensorTypeAndShapeInfo().GetElementType()!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)throw std::runtime_error("Projected network output shape/type changed");std::copy_n(result[3].GetTensorData<float>(),1024,latents.begin());return result;
  }
 };
 InferenceEngine::InferenceEngine(std::filesystem::path const&p):impl(std::make_unique<Impl>(p)){}
