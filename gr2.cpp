@@ -40,15 +40,40 @@ public:
 };
 double rounded(float x){return std::nearbyint(double(x)*1000000.)/1000000.;}
 }
-Rig ReadGr2(std::span<uint8_t const>b){Gr2 g(b);Rig r;Gr2::Node root{g.root,g.rootType};auto sk=g.array(root,"Skeletons");if(sk.size()!=1)throw std::runtime_error("Expected one head skeleton");auto bones=g.array(sk[0],"Bones");
- for(auto n:bones){std::string name=g.str(n,"Name");int parent=g.read<int32_t>(n.p+g.field(n.t,"ParentIndex").offset);if(parent>=int(r.names.size())||parent< -1)throw std::runtime_error("Invalid bone parent order");size_t t=n.p+g.field(n.t,"Transform").offset;auto flags=g.read<uint32_t>(t);Eigen::Matrix4f m=Eigen::Matrix4f::Identity();if(flags&2){Eigen::Quaternionf q(g.read<float>(t+28),g.read<float>(t+16),g.read<float>(t+20),g.read<float>(t+24));m.topLeftCorner<3,3>()=q.normalized().toRotationMatrix();}if(flags&4){Eigen::Matrix3f s;for(int i=0;i<3;i++)for(int j=0;j<3;j++)s(i,j)=g.read<float>(t+32+4*(j*3+i));m.topLeftCorner<3,3>()=(m.topLeftCorner<3,3>()*s).eval();}if(flags&1)for(int i=0;i<3;i++)m(i,3)=g.read<float>(t+4+4*i);Eigen::Matrix4d local=m.cast<double>();for(int i=0;i<16;i++)local.data()[i]=rounded(m.data()[i]);r.index[name]=int(r.names.size());r.names.push_back(name);r.parents.push_back(parent);r.local.push_back(local);r.rest.push_back(parent<0?local:(r.rest[parent]*local).eval());}
+static Rig ReadSkeleton(Gr2& g){Rig r;Gr2::Node root{g.root,g.rootType};auto sk=g.array(root,"Skeletons");if(sk.size()!=1)throw std::runtime_error("Expected one head skeleton");auto bones=g.array(sk[0],"Bones");
+ for(auto n:bones){std::string name=g.str(n,"Name");int parent=g.read<int32_t>(n.p+g.field(n.t,"ParentIndex").offset);if(parent>=int(r.names.size())||parent< -1)throw std::runtime_error("Invalid bone parent order");size_t t=n.p+g.field(n.t,"Transform").offset;auto flags=g.read<uint32_t>(t);Eigen::Matrix4f m=Eigen::Matrix4f::Identity();if(flags&2){Eigen::Quaternionf q(g.read<float>(t+28),g.read<float>(t+16),g.read<float>(t+20),g.read<float>(t+24));m.topLeftCorner<3,3>()=q.normalized().toRotationMatrix();}if(flags&4){Eigen::Matrix3f s;for(int i=0;i<3;i++)for(int j=0;j<3;j++)s(i,j)=g.read<float>(t+32+4*(j*3+i));m.topLeftCorner<3,3>()=(m.topLeftCorner<3,3>()*s).eval();}if(flags&1)for(int i=0;i<3;i++)m(i,3)=g.read<float>(t+4+4*i);Eigen::Matrix4d local=m.cast<double>();for(int i=0;i<16;i++)local.data()[i]=rounded(m.data()[i]);if(name.empty()||!local.allFinite()||!r.index.emplace(name,int(r.names.size())).second)throw std::runtime_error("Invalid or duplicate skeleton bone: "+name);r.names.push_back(name);r.parents.push_back(parent);r.local.push_back(local);r.rest.push_back(parent<0?local:(r.rest[parent]*local).eval());}
+ return r;
+}
+static Rig ReadSkin(Gr2& g,Rig r){
+ Gr2::Node root{g.root,g.rootType};
  size_t best=0;
- for(auto n:g.array(root,"Meshes")){Mesh m;m.name=g.str(n,"Name");std::string upper=m.name;std::transform(upper.begin(),upper.end(),upper.begin(),[](unsigned char c){return char(toupper(c));});if(upper.find("_LOD")!=std::string::npos)continue;std::vector<int>palette;for(auto bind:g.array(n,"BoneBindings"))palette.push_back(r.index.at(g.str(bind,"BoneName")));if(palette.empty())continue;auto vd=g.ref(n,"PrimaryVertexData");auto vertices=g.array(vd,"Vertices");if(vertices.empty())continue;bool skinned=false;for(auto const&f:g.type(vertices[0].t).fields)if(f.name=="BoneIndices")skinned=true;if(!skinned)continue;auto pf=g.field(vertices[0].t,"Position"),inf=g.field(vertices[0].t,"BoneIndices"),wf=g.field(vertices[0].t,"BoneWeights");if(pf.kind!=10||pf.width!=3||inf.width!=4||wf.width!=4||wf.kind!=14)throw std::runtime_error("Unsupported GR2 skinned vertex format");
+ for(auto n:g.array(root,"Meshes")){Mesh m;m.name=g.str(n,"Name");std::string upper=m.name;std::transform(upper.begin(),upper.end(),upper.begin(),[](unsigned char c){return char(toupper(c));});if(upper.find("_LOD")!=std::string::npos)continue;std::vector<std::string> palette;
+  for(auto bind:g.array(n,"BoneBindings"))palette.push_back(g.str(bind,"BoneName"));
+  if(palette.empty())continue;auto vd=g.ref(n,"PrimaryVertexData");auto vertices=g.array(vd,"Vertices");if(vertices.empty())continue;bool skinned=false;for(auto const&f:g.type(vertices[0].t).fields)if(f.name=="BoneIndices")skinned=true;if(!skinned)continue;auto pf=g.field(vertices[0].t,"Position"),inf=g.field(vertices[0].t,"BoneIndices"),wf=g.field(vertices[0].t,"BoneWeights");if(pf.kind!=10||pf.width!=3||inf.width!=4||wf.width!=4||wf.kind!=14)throw std::runtime_error("Unsupported GR2 skinned vertex format");
   std::map<std::array<uint8_t,20>,int>unique;std::vector<std::array<uint8_t,20>>values;std::vector<int>remap;
   for(auto v:vertices){std::array<uint8_t,20>key{};for(size_t i=0;i<12;i++)key[i]=g.read<uint8_t>(v.p+pf.offset+i);for(size_t i=0;i<4;i++){key[12+i]=g.read<uint8_t>(v.p+inf.offset+i);key[16+i]=g.read<uint8_t>(v.p+wf.offset+i);}auto[it,inserted]=unique.emplace(key,int(values.size()));if(inserted)values.push_back(key);remap.push_back(it->second);}
-  m.p.resize(values.size(),3);m.w=Mat::Zero(values.size(),r.names.size());for(size_t i=0;i<values.size();i++){auto&v=values[i];for(int j=0;j<3;j++){float p;memcpy(&p,v.data()+j*4,4);m.p(i,j)=rounded(p);}for(int j=0;j<4;j++)if(v[16+j]){if(v[12+j]>=palette.size())throw std::runtime_error("GR2 bone binding bounds");m.w(i,palette[v[12+j]])+=v[16+j]/255.;}}
+  // Mesh indices address its own palette. Resolve only weighted entries by name.
+  std::vector<int> indicesByBone(palette.size(),-1);
+  for(size_t k=0;k<palette.size();++k){
+   auto it=r.index.find(palette[k]);
+   if(it!=r.index.end())indicesByBone[k]=it->second;
+  }
+  m.p.resize(values.size(),3);m.w=Mat::Zero(values.size(),r.names.size());for(size_t i=0;i<values.size();i++){auto&v=values[i];for(int j=0;j<3;j++){float p;memcpy(&p,v.data()+j*4,4);m.p(i,j)=rounded(p);}for(int j=0;j<4;j++)if(v[16+j]){if(v[12+j]>=palette.size())throw std::runtime_error("GR2 bone binding bounds");auto k=v[12+j];
+   if(indicesByBone[k]<0)throw std::runtime_error("Weighted bone missing from skeleton: "+palette[k]);
+   m.w(i,indicesByBone[k])+=v[16+j]/255.;}}
   auto topo=g.ref(n,"PrimaryTopology");auto indices=g.array(topo,"Indices");bool small=false;if(indices.empty()){indices=g.array(topo,"Indices16");small=true;}if(indices.size()%3)throw std::runtime_error("GR2 triangle count");for(size_t i=0;i<indices.size();i+=3){Eigen::Vector3i tri;for(int j=0;j<3;j++){auto ix=small?g.read<uint16_t>(indices[i+j].p):g.read<uint32_t>(indices[i+j].p);tri[j]=remap.at(ix);}m.tri.push_back(tri);}
   int lips=0;for(size_t j=0;j<r.names.size();j++)if(r.names[j].starts_with("upperlip_")&&m.w.col(j).maxCoeff()>0)lips++;if(lips>=5&&values.size()>best){best=values.size();r.head=r.meshes.size();}r.meshes.push_back(std::move(m));
  }if(!best)throw std::runtime_error("No supported humanoid skin mesh");return r;}
+// Single-file inspection for offline export tools. Never used for game calibration.
+Rig ReadGr2(std::span<uint8_t const> bytes){
+ Gr2 model(bytes);
+ return ReadSkin(model,ReadSkeleton(model));
+}
+Rig ReadRegisteredHead(std::span<uint8_t const> model,std::span<uint8_t const> skeleton){
+ Gr2 base(skeleton);
+ auto rig=ReadSkeleton(base);
+ Gr2 skin(model);
+ return ReadSkin(skin,std::move(rig));
+}
 Json RigJson(Rig const&r){Json j;j["names"]=r.names;j["parents"]=r.parents;j["head"]=r.meshes[r.head].name;for(size_t k=0;k<r.names.size();k++){Json a=Json::array();for(int i=0;i<4;i++){Json row=Json::array();for(int c=0;c<4;c++)row.push_back(r.local[k](i,c));a.push_back(row);}j["local"].push_back(a);}for(auto const&m:r.meshes){Json o;o["name"]=m.name;for(int i=0;i<m.p.rows();i++){o["p"].push_back({m.p(i,0),m.p(i,1),m.p(i,2)});Json w=Json::array();for(int c=0;c<m.w.cols();c++)w.push_back(m.w(i,c));o["w"].push_back(w);}for(auto const&t:m.tri)o["tri"].push_back({t[0],t[1],t[2]});j["meshes"].push_back(o);}return j;}
 #include "gr2_writer.inl"

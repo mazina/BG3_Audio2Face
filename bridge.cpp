@@ -17,7 +17,7 @@
 #pragma comment(lib,"uuid.lib")
 static Byte* seBase;static HINSTANCE module;static std::atomic_flag started=ATOMIC_FLAG_INIT;static CalibrationService* service;static InferenceService* inference;static FILE* logFile;static std::mutex logMutex;
 static void Log(std::string const&text){std::lock_guard lock(logMutex);if(logFile){fprintf(logFile,"%llu %s\n",GetTickCount64(),text.c_str());fflush(logFile);}}
-static constexpr char Audio2FaceVersion[] = "1.3.0";
+static constexpr char Audio2FaceVersion[] = "1.3.1";
 
 static void ReportStartup(const std::string& message) {
     const std::string versionedMessage = std::string("v") + Audio2FaceVersion + " " + message;
@@ -70,11 +70,11 @@ static int BlueprintOwners(void* L) {
 }
 #include "file_conflicts_binding.inl"
 static int Status(void*L){return Safe(L,[&]{PushText(L,service->status().dump());return 1;});}
-static int Prepare(void*L){return Safe(L,[&]{PushInt(L,service->prepare(String(L,1)));return 1;});}
+static int Prepare(void*L){return Safe(L,[&]{if(Top(L)!=2)throw std::runtime_error("Prepare requires mesh and registered skeleton GR2 bytes");PushInt(L,service->prepare(String(L,1),String(L,2)));return 1;});}
 static int Poll(void*L){return Safe(L,[&]{PushText(L,service->poll(Integer(L,1)).dump());return 1;});}
 static int Cancel(void*L){return Safe(L,[&]{service->cancel(Integer(L,1));return 0;});}
 static int Hash(void*L){return Safe(L,[&]{auto s=String(L,1);PushText(L,Sha256({reinterpret_cast<Byte const*>(s.data()),s.size()}));return 1;});}
-Json InferenceStatus(); void ConfigureInferenceAssets(std::filesystem::path const&);
+
 static int Provider(void*L){return Safe(L,[&]{PushText(L,InferenceStatus().dump());return 1;});}
 static int Infer(void*L){return Safe(L,[&]{PushInt(L,inference->prepare(String(L,1),Json::object()));return 1;});}
 static int InferFile(void*L){return Safe(L,[&]{PushInt(L,inference->prepare({},{{"path",std::string(String(L,1))}}));return 1;});}
@@ -99,7 +99,7 @@ static void Start(){HMODULE pinned{};if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX
  RVA_GetRawObject=resolved.rva[Slot(Id::GetRawObject)];
  RVA_StructRegistry=resolved.rva[Slot(Id::StructRegistry)];
  RVA_FixedStringText=resolved.rva[Slot(Id::FixedStringText)];
- auto slot=reinterpret_cast<void**>(seBase+resolved.initializeSlot);auto expected=seBase+resolved.rva[Slot(Id::ClientInitialize)];ConfigureInferenceAssets(assets);inference=new InferenceService(assets);inference->start();service=new CalibrationService(assets/"canonical.a2fbin",root/"Mazzle_Lib"/"ScriptExtender"/"audio2face"/"native-cache");service->start();InstallClientInitializeHook(slot,expected,InitializeState,nextInitialize);Log("Native calibration warming; client Initialize virtual hook installed");
+ auto slot=reinterpret_cast<void**>(seBase+resolved.initializeSlot);auto expected=seBase+resolved.rva[Slot(Id::ClientInitialize)];ConfigureInferenceAssets(assets, Log);inference=new InferenceService(assets);inference->start();service=new CalibrationService(assets/"canonical.a2fbin",root/"Mazzle_Lib"/"ScriptExtender"/"audio2face"/"native-cache");service->start();InstallClientInitializeHook(slot,expected,InitializeState,nextInitialize);Log("Native calibration warming; client Initialize virtual hook installed");
 }
 static void InitializeDeferred(){if(started.test_and_set())return;try{Start();}catch(std::exception const&e){ReportStartup(std::string("FAILED: ")+e.what());OutputDebugStringA(e.what());}}
 extern "C" __declspec(dllexport) void Init(){DeferredStartup::Schedule(InitializeDeferred);}

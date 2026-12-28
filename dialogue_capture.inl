@@ -38,14 +38,14 @@ struct Capture {
         } catch (...) {}
         CloseHandle(lock);
     }
-    Json wait(const Project& p,const Json& line,const string& source,const string& hash) {
+    Json wait(const Project& p,const Json& line,const string& source,const string& hash,const string& skeleton,const string& baseHash) {
         auto sessionFile=mail/"session.json";
         require(fs::exists(sessionFile),"Reload your save with MazzleLib, Audio2Face and this project enabled.");
         auto sid=Json::parse(read(sessionFile)).at("session");
         require(sid.is_string() && sid!="","Facial authoring is offline. Reload the game session.");
         Path wem=path(line.at("wem"));
         require(line.at("stamp")==sha(wem),"Recording changed. Scan the project again.");
-        request={{"version",1},{"id",id},{"session",sid},{"module",p.module},{"head",source},
+        request={{"version",1},{"id",id},{"session",sid},{"module",p.module},{"head",source},{"skeleton",skeleton},{"skeleton_hash",baseHash},
                  {"wem",utf(wem.filename())},{"size",fs::file_size(wem)},{"wem_sha",line.at("stamp")},{"hash",hash}};
         uint64_t deadline=GetTickCount64()+10000,beat=0;
         Json progress;
@@ -63,7 +63,7 @@ struct Capture {
                 string state=r.at("state");
                 if (state=="ready") {
                     active=false;
-                    require(r.at("model")==hash && r.at("parts").get<int>()>=1 &&
+                    require(r.at("model")==hash && r.at("skeleton_hash")==baseHash && r.at("parts").get<int>()>=1 &&
                             r.at("parts").get<int>()<=1501,"Wrong head or invalid frame count.");
                     return r;
                 }
