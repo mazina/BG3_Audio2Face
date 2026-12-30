@@ -87,3 +87,29 @@ local palettes = Ext.Json.Parse(raw)
 The result is a JSON array in argument order. An empty array for one mesh indicates no evaluated palette. Each populated palette contains one 12-number matrix per mesh bone binding. Reshape each into three rows of four and append the homogeneous row (0, 0, 0, 1). Recover the current bone matrix by multiplying by the inverse of that bone's inverse bind matrix. For each child, multiply by the inverse of the current parent matrix on the left. Use the matching GR2 mesh's BoneBindings order. Skeleton order can differ.
 
 This call copies the available rendered pose synchronously. It neither advances animation nor retains game references. A palette may reflect the preceding rendered frame. Only bones represented in the supplied meshes are available. The reader supports BG3 4.1.1.7631656 (DX11 and Vulkan) and up to 4,096 matrices per mesh and 16,384 total. Unsupported builds, unavailable data on all meshes, invalid counts and non-finite matrices return nil and an error. Script Extender rejects wrong or expired object references as Lua errors.
+
+## Optional native diagnostics
+
+Client Lua can check for `Ext.Audio2Face.Diagnostics` and call it with no arguments.
+It returns a JSON string or `nil, error`. Earlier releases omit this method.
+Read it when opening a support report. It does not start a model or request audio.
+
+Schema 1 includes `schema`, `version`, `se_target` and `state`. The state describes inference. Calibration has independent
+`calibration_state` and optional `calibration_failure` fields. A recovered
+compute queue retry does not count as an inference failure.
+
+After device selection, `gpu_index`, `gpu_name`, `gpu_selection` and
+`gpu_luid` are available when known. Compare only the 16-digit hexadecimal LUID
+within the same Windows session. Backend device indices are unrelated.
+
+The optional `last_failure` object is historical across retries and Lua resets.
+It includes `stage`, `code`, `age_ms` and `restart_required` at the time of failure.
+An optional `asset` identifies a package file. Missing fields mean unknown.
+No line text, voice paths or raw driver messages are included.
+When available, `used_bytes` and `budget_bytes` describe local GPU memory for the
+process at failure. `pressure` indicates usage at or above 95% of that budget.
+Pressure alone does not establish the cause of a device failure.
+`commit_free_bytes` reports available commit at failure.
+DirectML can also supply `device_reason` as a hexadecimal HRESULT and
+`before_used_bytes`, `before_budget_bytes`, `before_pressure` from just before startup.
+The calibration record uses the same failure format.

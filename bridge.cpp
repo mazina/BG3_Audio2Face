@@ -8,6 +8,7 @@
 #include "service.h"
 #include "performance.h"
 #include "se_resolve.h"
+#include "native_diagnostics.h"
 #include "se_initialize_hook.h"
 #include "vendor/runtime_module.h"
 #include "vendor/se_abi.h"
@@ -17,7 +18,7 @@
 #pragma comment(lib,"uuid.lib")
 static Byte* seBase;static HINSTANCE module;static std::atomic_flag started=ATOMIC_FLAG_INIT;static CalibrationService* service;static InferenceService* inference;static FILE* logFile;static std::mutex logMutex;
 static void Log(std::string const&text){std::lock_guard lock(logMutex);if(logFile){fprintf(logFile,"%llu %s\n",GetTickCount64(),text.c_str());fflush(logFile);}}
-static constexpr char Audio2FaceVersion[] = "1.3.1";
+static constexpr char Audio2FaceVersion[] = "1.3.2";
 
 static void ReportStartup(const std::string& message) {
     const std::string versionedMessage = std::string("v") + Audio2FaceVersion + " " + message;
@@ -69,6 +70,20 @@ static int BlueprintOwners(void* L) {
     });
 }
 #include "file_conflicts_binding.inl"
+static int Diagnostics(void* L) {
+    return Safe(L,[&] {
+        auto result = InferenceDiagnostics();
+        result["state"] = inference->status().at("state");
+        result["calibration_state"] = service->status().at("state");
+        NativeDiagnostics::calibration.append(result, "calibration_failure");
+        result["schema"] = 1;
+        result["version"] = Audio2FaceVersion;
+        result["se_target"] = 33;
+        NativeDiagnostics::worker.append(result);
+        PushText(L,result.dump(-1,' ',false,Json::error_handler_t::replace));
+        return 1;
+    });
+}
 static int Status(void*L){return Safe(L,[&]{PushText(L,service->status().dump());return 1;});}
 static int Prepare(void*L){return Safe(L,[&]{if(Top(L)!=2)throw std::runtime_error("Prepare requires mesh and registered skeleton GR2 bytes");PushInt(L,service->prepare(String(L,1),String(L,2)));return 1;});}
 static int Poll(void*L){return Safe(L,[&]{PushText(L,service->poll(Integer(L,1)).dump());return 1;});}
@@ -91,7 +106,7 @@ static void Bind(void*L,char const*n,int(*fn)(void*)){PushText(L,n);Se<void(*)(v
 #include "pose_snapshot.inl"
 
 static InitializeFn nextInitialize;
-static void InitializeState(void*state){nextInitialize(state);service->reset();inference->reset();void*L=Field<void*>(state,SeAbi::StateLua);int top=Top(L);if(!Se<int(*)(void*,int)>(RVA_CheckStack)(L,64)){ReportStartup("FAILED: Cannot reserve Lua binding stack");return;}try{auto r=Load(state,"local a={};rawset(Ext,'Audio2Face',a);return a");if(!r.hasValue||r.value!=1)throw std::runtime_error("Cannot create native API table");Bind(L,"StartOverrideScan",StartOverrideScan);Bind(L,"ReadOverrideScan",ReadOverrideScan);Bind(L,"BlueprintOwners",BlueprintOwners);Bind(L,"Status",Status);Bind(L,"Prepare",Prepare);Bind(L,"Poll",Poll);Bind(L,"Cancel",Cancel);Bind(L,"Hash",Hash);Bind(L,"InferenceStatus",Provider);Bind(L,"Infer",Infer);Bind(L,"InferFile",InferFile);Bind(L,"InferStream",InferStream);Bind(L,"PollInference",PollInference);Bind(L,"PollInferenceCompact",PollInferenceCompact);Bind(L,"CancelInference",CancelInference);Bind(L,"InferenceState",InferenceState);Bind(L,"ReadPose",PoseSnapshot::Read);Bind(L,"StartBake",StartBake);Bind(L,"BakeStatus",BakeStatus);Bind(L,"CancelBake",CancelBake);BindClientTimeline(state,L);ReportStartup("LOADED: Client Audio2Face API initialized");}catch(std::exception const&e){ReportStartup(std::string("FAILED: ") + e.what());}SetTop(L,top);}
+static void InitializeState(void*state){nextInitialize(state);service->reset();inference->reset();void*L=Field<void*>(state,SeAbi::StateLua);int top=Top(L);if(!Se<int(*)(void*,int)>(RVA_CheckStack)(L,64)){ReportStartup("FAILED: Cannot reserve Lua binding stack");return;}try{auto r=Load(state,"local a={};rawset(Ext,'Audio2Face',a);return a");if(!r.hasValue||r.value!=1)throw std::runtime_error("Cannot create native API table");Bind(L,"StartOverrideScan",StartOverrideScan);Bind(L,"ReadOverrideScan",ReadOverrideScan);Bind(L,"BlueprintOwners",BlueprintOwners);Bind(L,"Status",Status);Bind(L,"Diagnostics",Diagnostics);Bind(L,"Prepare",Prepare);Bind(L,"Poll",Poll);Bind(L,"Cancel",Cancel);Bind(L,"Hash",Hash);Bind(L,"InferenceStatus",Provider);Bind(L,"Infer",Infer);Bind(L,"InferFile",InferFile);Bind(L,"InferStream",InferStream);Bind(L,"PollInference",PollInference);Bind(L,"PollInferenceCompact",PollInferenceCompact);Bind(L,"CancelInference",CancelInference);Bind(L,"InferenceState",InferenceState);Bind(L,"ReadPose",PoseSnapshot::Read);Bind(L,"StartBake",StartBake);Bind(L,"BakeStatus",BakeStatus);Bind(L,"CancelBake",CancelBake);BindClientTimeline(state,L);ReportStartup("LOADED: Client Audio2Face API initialized");}catch(std::exception const&e){ReportStartup(std::string("FAILED: ") + e.what());}SetTop(L,top);}
 extern "C" __declspec(dllexport) void* MazzleClientInitializeHook(){return reinterpret_cast<void*>(InitializeState);}
 static void Start(){HMODULE pinned{};if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&Start),&pinned))throw std::runtime_error("Cannot pin process-lifetime native module");PWSTR appData=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DEFAULT,nullptr,&appData)))throw std::runtime_error("LocalAppData unavailable");std::filesystem::path root=std::filesystem::path(appData)/"Larian Studios"/"Baldur's Gate 3"/"Script Extender";blueprintModsDirectory=root.parent_path()/"Mods";CoTaskMemFree(appData);std::filesystem::create_directories(root);logFile=_wfsopen((root/"MazzleNativeAudio2Face.log").c_str(),L"w",_SH_DENYNO);auto assets=std::filesystem::path(RuntimeModule::ModulePath(module)).parent_path()/"MazzleAudio2Face";
  RuntimeModule::Finder finder;bool ambiguous=false;auto candidate=RuntimeModule::WaitForModule(finder,ambiguous,[]{Sleep(100);});if(ambiguous)throw std::runtime_error("Multiple standalone Script Extender modules found; no hooks installed");if(!candidate.module)throw std::runtime_error("Script Extender module unavailable after 60 seconds at deferred SDL startup; no hooks installed");auto resolved=ResolveSe(candidate.path);seBase=reinterpret_cast<Byte*>(candidate.module);auto dos=reinterpret_cast<IMAGE_DOS_HEADER*>(seBase);auto nt=reinterpret_cast<IMAGE_NT_HEADERS64*>(seBase+dos->e_lfanew);if(nt->FileHeader.TimeDateStamp!=resolved.timestamp||nt->OptionalHeader.SizeOfImage!=resolved.imageSize)throw std::runtime_error("Loaded SE image differs from resolved file");using namespace RuntimeResolver;

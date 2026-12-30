@@ -3,6 +3,7 @@
 #include <bcrypt.h>
 #include <compressapi.h>
 #include "service.h"
+#include "native_diagnostics.h"
 #include "dragonborn_mapping.h"
 #pragma comment(lib,"bcrypt.lib")
 #pragma comment(lib,"cabinet.lib")
@@ -20,7 +21,18 @@ Json CalibrationEngine::prepare(std::span<uint8_t const>bytes,std::span<uint8_t 
  Json reply={{"state","ready"},{"cache_hit",hit},{"worker_ms",Millis(start)},{"decode_ms",decodeMs},{"fit_ms",fitMs},{"model_sha256",model},{"skeleton_sha256",base},{"cache_key",key},{"profile",std::move(profile)}};std::error_code ec;auto n=std::filesystem::file_size(path,ec);if(!ec)reply["cache_bytes"]=n;if(!cacheWarning.empty())reply["cache_warning"]=cacheWarning;return reply;
 }
 void CalibrationService::start(){std::thread([this]{run();}).detach();}
-void CalibrationService::run(){try{CalibrationEngine engine(asset,cache);{std::lock_guard lock(mutex);state="ready";warmupMs=engine.warmupMs;}for(;;){Job job;{std::unique_lock lock(mutex);condition.wait(lock,[&]{return !queue.empty();});job=std::move(queue.front());queue.pop_front();}Json result;try{result=engine.prepare(job.bytes,job.skeleton);}catch(std::exception const&e){result={{"state","failed"},{"detail",e.what()}};}std::lock_guard lock(mutex);if(results.contains(job.id)){result["id"]=job.id;results[job.id]=std::move(result);}}}catch(std::exception const&e){std::lock_guard lock(mutex);state="failed";error=e.what();for(auto&[id,result]:results)result={{"state","failed"},{"id",id},{"detail",error}};queue.clear();}}
+void CalibrationService::run(){try{CalibrationEngine engine(asset,cache);{std::lock_guard lock(mutex);state="ready";warmupMs=engine.warmupMs;}for(;;){Job job;{std::unique_lock lock(mutex);condition.wait(lock,[&]{return !queue.empty();});job=std::move(queue.front());queue.pop_front();}Json result;try{result=engine.prepare(job.bytes,job.skeleton);}catch(std::exception const&e){
+    NativeDiagnostics::calibration.record({"calibration","CALIBRATION"});
+    result={{"state","failed"},{"detail",e.what()}};}std::lock_guard lock(mutex);if(results.contains(job.id)){result["id"]=job.id;results[job.id]=std::move(result);}}}catch(std::exception const&e){
+    std::error_code ec;
+    NativeDiagnostics::Failure f{"startup", "CALIBRATION"};
+    f.restart = true;
+    if (!std::filesystem::is_regular_file(asset,ec)) {
+        f.code = "MISSING_ASSET";
+        f.asset = "canonical.a2fbin";
+    }
+    NativeDiagnostics::calibration.record(f);
+    std::lock_guard lock(mutex);state="failed";error=e.what();for(auto&[id,result]:results)result={{"state","failed"},{"id",id},{"detail",error}};queue.clear();}}
 uint64_t CalibrationService::prepare(std::string_view bytes,std::string_view skeleton){if(skeleton.size()<104||skeleton.size()>32*1024*1024)throw std::runtime_error("Registered skeleton size must be 104 bytes to 32 MiB");if(bytes.size()<104||bytes.size()>32*1024*1024)throw std::runtime_error("Head model size must be 104 bytes to 32 MiB");std::lock_guard lock(mutex);if(state=="failed")throw std::runtime_error(error);if(results.size()>=8)throw std::runtime_error("Too many outstanding calibrations");auto id=++nextId;queue.push_back({id,{bytes.begin(),bytes.end()},{skeleton.begin(),skeleton.end()}});results[id]={{"state","preparing"},{"id",id}};condition.notify_one();return id;}
 Json CalibrationService::poll(uint64_t id){std::lock_guard lock(mutex);auto it=results.find(id);if(it==results.end())return {{"state","missing"},{"id",id}};auto result=it->second;if(result.at("state")!="preparing")results.erase(it);return result;}
 void CalibrationService::cancel(uint64_t id){std::lock_guard lock(mutex);results.erase(id);std::erase_if(queue,[&](Job const&job){return job.id==id;});}
