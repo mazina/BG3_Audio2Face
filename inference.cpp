@@ -9,8 +9,16 @@
 #include <optional>
 #include <cstdio>
 #include "gpu_selection.h"
+#include "native_diagnostics.h"
 
 namespace {
+struct DirectMLFailure : std::runtime_error {
+    NativeDiagnostics::Failure evidence;
+    DirectMLFailure(std::string const& message, NativeDiagnostics::Failure f)
+        : std::runtime_error(message), evidence(f) {}
+};
+std::atomic<uint64_t> adapterId{0};
+
 struct LocalMemory {
     UINT64 used = 0, budget = 0;
     bool tight() const { return budget && used >= budget - budget / 20; }
@@ -37,7 +45,7 @@ std::string Reason(HRESULT hr) {
 }
 
 std::string Diagnosis(std::string message, std::optional<HRESULT> reason, LocalMemory current,
-                      LocalMemory before, bool startup) {
+                      LocalMemory before, bool startup, NativeDiagnostics::Failure* failure = nullptr) {
     for (char& c : message) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     auto has = [&](char const* s) { return message.find(s) != std::string::npos; };
     bool oom = reason == E_OUTOFMEMORY || has("8007000e") || has("-2147024882") ||
@@ -49,6 +57,10 @@ std::string Diagnosis(std::string message, std::optional<HRESULT> reason, LocalM
                      has("device_hung") || has("device_reset") || has("driver_internal_error");
     // A local budget is process-specific and may include shared memory on UMA.
     // Device loss alone (including localized 887A0005 errors) does not establish OOM.
+    if (failure) {
+        failure->code = oom ? "OUT_OF_MEMORY" : specific ? "DEVICE_FAILURE" :
+                        removed ? "DEVICE_LOST" : "DIRECTML";
+    }
     if (oom) {
         if (current.tight()) return "Out of memory. GPU memory pressure is likely.";
         return "Out of memory. The allocation may involve system or GPU memory.";
@@ -87,6 +99,7 @@ struct DirectMLDiagnostics {
             deviceResult = DXGI_ERROR_UNSUPPORTED;
             return false;
         }
+        adapterId.store((uint64_t(DWORD(info.AdapterLuid.HighPart)) << 32) | info.AdapterLuid.LowPart);
         base.As(&adapter);
         before = memory();
         // The bundled ORT default provider opens this DXGI index at FL 11_0. D3D12 returns
@@ -105,12 +118,25 @@ std::string GpuLabel(const GameGpu::Choice& gpu) {
 }
 }
 
-static std::string DescribeFailure(DirectMLDiagnostics const& gpu, bool startup, char const* original) {
+static std::string DescribeFailure(DirectMLDiagnostics const& gpu, bool startup, char const* original,
+                                   NativeDiagnostics::Failure* failure = nullptr) {
     std::optional<HRESULT> reason;
     if (gpu.device) reason = gpu.device->GetDeviceRemovedReason();
     auto now = gpu.memory();
     std::string detail = Diagnosis(original, reason ? reason : std::optional<HRESULT>(gpu.deviceResult),
-                                   now, gpu.before, startup);
+                                   now, gpu.before, startup, failure);
+    if (failure) {
+        failure->used = now.used;
+        failure->budget = now.budget;
+        if (startup) {
+            failure->beforeUsed = gpu.before.used;
+            failure->beforeBudget = gpu.before.budget;
+        }
+        failure->hasReason = reason.has_value();
+        failure->reason = reason.value_or(S_OK);
+        failure->restart = startup || (reason && FAILED(*reason));
+        failure->readCommit();
+    }
     detail += startup ? "\nDirectML startup" : "\nDirectML inference";
     detail += " | GetDeviceRemovedReason=";
     detail += reason ? Reason(*reason) : "unavailable (device setup " + Reason(gpu.deviceResult) + ")";
@@ -123,9 +149,56 @@ static std::string DescribeFailure(DirectMLDiagnostics const& gpu, bool startup,
 }
 
 void RaiseDirectMLFailure(DirectMLDiagnostics const& gpu, bool startup, char const* original) {
-    auto detail = DescribeFailure(gpu, startup, original);
+    NativeDiagnostics::Failure f{startup ? "startup" : "inference", "DIRECTML"};
+    auto detail = DescribeFailure(gpu, startup, original, &f);
     if (failureLog) failureLog(detail);
-    throw std::runtime_error(detail);
+    throw DirectMLFailure(detail, f);
+}
+
+// Publish only terminal errors. A failed compute-queue attempt can still
+// succeed on the default queue, and cancelled streams are not failures.
+void RecordInferenceFailure(std::exception const& error, std::filesystem::path const& assets, bool startup) {
+    using namespace NativeDiagnostics;
+    Failure f{startup ? "startup" : "inference", "INFERENCE"};
+    if (auto dml = dynamic_cast<DirectMLFailure const*>(&error)) {
+        f = dml->evidence;
+    } else {
+        std::string_view message(error.what());
+        if (dynamic_cast<std::bad_alloc const*>(&error)) {
+            f.code = "HOST_ALLOCATION";
+            f.readCommit();
+        } else if (message.find("DirectML.dll") != message.npos) {
+            f.code = "RUNTIME_LOAD";
+            f.asset = "DirectML.dll";
+        } else if (message.starts_with("Inference data") || message.starts_with("Inference header") ||
+                   message.starts_with("Projected inference") || message.starts_with("Inference matrix") ||
+                   message.starts_with("Inference trailing")) {
+            f.code = "INVALID_ASSET";
+            f.asset = "inference-data.bin";
+        } else if (message.starts_with("Analysis source") || message.starts_with("PCM stream")) {
+            f.code = "AUDIO_SOURCE";
+        }
+    }
+    if (startup) {
+        f.stage = "startup";
+        f.restart = true;
+        for (auto file : {"DirectML.dll", "network.onnx", "inference-data.bin"}) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(assets/file, ec)) {
+                f.asset = file;
+                f.code = "MISSING_ASSET";
+                break;
+            }
+        }
+    }
+    worker.record(f);
+}
+
+Json InferenceDiagnostics() {
+    Json result = Json::object();
+    if (auto gpu = selectedGpu.load())
+        NativeDiagnostics::adapter(result, gpu->index, gpu->name.c_str(), gpu->source, adapterId.load());
+    return result;
 }
 
 

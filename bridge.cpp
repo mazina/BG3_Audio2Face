@@ -8,6 +8,7 @@
 #include "service.h"
 #include "performance.h"
 #include "se_resolve.h"
+#include "native_diagnostics.h"
 #include "vendor/se_api.h"
 #include "vendor/runtime_module.h"
 #include "vendor/se_abi.h"
@@ -17,7 +18,7 @@
 #pragma comment(lib,"uuid.lib")
 static Byte* seBase;static HINSTANCE module;static std::atomic_flag started=ATOMIC_FLAG_INIT;static CalibrationService* service;static InferenceService* inference;static FILE* logFile;static std::mutex logMutex;
 static void Log(std::string const&text){std::lock_guard lock(logMutex);if(logFile){fprintf(logFile,"%llu %s\n",GetTickCount64(),text.c_str());fflush(logFile);}}
-static constexpr char Audio2FaceVersion[] = "1.3.1";
+static constexpr char Audio2FaceVersion[] = "1.3.2";
 
 static void ReportStartup(const std::string& message) {
     const std::string versionedMessage = std::string("v") + Audio2FaceVersion + " " + message;
@@ -69,6 +70,20 @@ static int BlueprintOwners(void* L) {
     });
 }
 #include "file_conflicts_binding.inl"
+static int Diagnostics(void* L) {
+    return Safe(L,[&] {
+        auto result = InferenceDiagnostics();
+        result["state"] = inference->status().at("state");
+        result["calibration_state"] = service->status().at("state");
+        NativeDiagnostics::calibration.append(result, "calibration_failure");
+        result["schema"] = 1;
+        result["version"] = Audio2FaceVersion;
+        result["se_target"] = 34;
+        NativeDiagnostics::worker.append(result);
+        PushText(L,result.dump(-1,' ',false,Json::error_handler_t::replace));
+        return 1;
+    });
+}
 static int Status(void*L){return Safe(L,[&]{PushText(L,service->status().dump());return 1;});}
 static int Prepare(void*L){return Safe(L,[&]{if(Top(L)!=2)throw std::runtime_error("Prepare requires mesh and registered skeleton GR2 bytes");PushInt(L,service->prepare(String(L,1),String(L,2)));return 1;});}
 static int Poll(void*L){return Safe(L,[&]{PushText(L,service->poll(Integer(L,1)).dump());return 1;});}
@@ -104,7 +119,7 @@ static void Bind(void*L,char const*n,int(*fn)(void*)){PushText(L,n);Se<void(*)(v
 static void InitializeState(lua_State* L){service->reset();inference->reset();
  // SE LuaExtraSpace is State* followed by LifetimeHandle, per LuaBinding.h.
  void* state=Field<void*>(reinterpret_cast<Byte*>(L)-2*sizeof(void*),0);
- int top=Top(L);if(!Se<int(*)(void*,int)>(RVA_CheckStack)(L,64)){throw std::runtime_error("Failed to reserve Lua binding stack");}try{auto r=Load(state,"local a={};rawset(Ext,'Audio2Face',a);return a");if(!r.hasValue||r.value!=1)throw std::runtime_error("Cannot create native API table");Bind(L,"StartOverrideScan",StartOverrideScan);Bind(L,"ReadOverrideScan",ReadOverrideScan);Bind(L,"BlueprintOwners",BlueprintOwners);Bind(L,"Status",Status);Bind(L,"Prepare",Prepare);Bind(L,"Poll",Poll);Bind(L,"Cancel",Cancel);Bind(L,"Hash",Hash);Bind(L,"InferenceStatus",Provider);Bind(L,"Infer",Infer);Bind(L,"InferFile",InferFile);Bind(L,"InferStream",InferStream);Bind(L,"PollInference",PollInference);Bind(L,"PollInferenceCompact",PollInferenceCompact);Bind(L,"CancelInference",CancelInference);Bind(L,"InferenceState",InferenceState);Bind(L,"ReadPose",PoseSnapshot::Read);Bind(L,"StartBake",StartBake);Bind(L,"BakeStatus",BakeStatus);Bind(L,"CancelBake",CancelBake);BindClientTimeline(state,L);ReportStartup("LOADED: Client Audio2Face API initialized");}catch(...){SetTop(L,top);throw;}SetTop(L,top);}
+ int top=Top(L);if(!Se<int(*)(void*,int)>(RVA_CheckStack)(L,64)){throw std::runtime_error("Failed to reserve Lua binding stack");}try{auto r=Load(state,"local a={};rawset(Ext,'Audio2Face',a);return a");if(!r.hasValue||r.value!=1)throw std::runtime_error("Cannot create native API table");Bind(L,"StartOverrideScan",StartOverrideScan);Bind(L,"ReadOverrideScan",ReadOverrideScan);Bind(L,"BlueprintOwners",BlueprintOwners);Bind(L,"Status",Status);Bind(L,"Diagnostics",Diagnostics);Bind(L,"Prepare",Prepare);Bind(L,"Poll",Poll);Bind(L,"Cancel",Cancel);Bind(L,"Hash",Hash);Bind(L,"InferenceStatus",Provider);Bind(L,"Infer",Infer);Bind(L,"InferFile",InferFile);Bind(L,"InferStream",InferStream);Bind(L,"PollInference",PollInference);Bind(L,"PollInferenceCompact",PollInferenceCompact);Bind(L,"CancelInference",CancelInference);Bind(L,"InferenceState",InferenceState);Bind(L,"ReadPose",PoseSnapshot::Read);Bind(L,"StartBake",StartBake);Bind(L,"BakeStatus",BakeStatus);Bind(L,"CancelBake",CancelBake);BindClientTimeline(state,L);ReportStartup("LOADED: Client Audio2Face API initialized");}catch(...){SetTop(L,top);throw;}SetTop(L,top);}
 static bg3api::SERegisterLuaStateChangeCallbackProc* registerStateChange;
 static bg3api::SEScheduleCallbackOnThreadProc* scheduleOnThread;
 static bg3api::SEEnterLuaVMProc* enterVM;
